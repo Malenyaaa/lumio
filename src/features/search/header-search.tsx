@@ -78,9 +78,14 @@ export function HeaderSearch({ persistent = false }: { persistent?: boolean }) {
   // On the search page the field shows the page's term (also when it changes by back/forward or a link).
   // Starts unset, so the very first render already takes the term over (a search page opened by its address).
   const [seenUrlTerm, setSeenUrlTerm] = useState<string | null>(null)
+  // The term this field last wrote into the address itself. When the address catches up with it, that is only the echo
+  // of the typing (which may have gone on meanwhile), so the field keeps what's in it: taking the echo over made the
+  // last typed letters vanish and come back.
+  const [pushedTerm, setPushedTerm] = useState<string | null>(null)
   if (onSearchPage && urlTerm !== seenUrlTerm) {
     setSeenUrlTerm(urlTerm)
-    if (urlTerm !== value.trim()) setValue(urlTerm)
+    if (urlTerm === pushedTerm) setPushedTerm(null)
+    else if (urlTerm !== value.trim()) setValue(urlTerm)
   }
 
   const listing = !onSearchPage
@@ -140,7 +145,7 @@ export function HeaderSearch({ persistent = false }: { persistent?: boolean }) {
   useEffect(() => {
     if (!onSearchPage || value.trim() === urlTerm) return
     const timer = window.setTimeout(() => {
-      setSeenUrlTerm(value.trim())
+      setPushedTerm(value.trim())
       void navigate(`${searchPath}${value.trim() ? `?q=${encodeURIComponent(value.trim())}` : ''}`, { replace: true })
     }, DEBOUNCE_MS)
     return () => window.clearTimeout(timer)

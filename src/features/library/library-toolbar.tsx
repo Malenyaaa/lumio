@@ -112,13 +112,20 @@ export function LibraryToolbar({ query, onChange, genres, kind = 'video' }: Libr
   // The field updates at once, the URL (and with it the query) after a pause in typing.
   const [search, setSearch] = useState(query.search)
   const [seenSearch, setSeenSearch] = useState(query.search)
+  // The term the field itself last wrote into the URL: when the URL catches up with it, typing may have gone on
+  // meanwhile, so the field keeps its text (taking the echo over swallowed the letters typed in between).
+  const [pushedSearch, setPushedSearch] = useState<string | null>(null)
   if (seenSearch !== query.search) {
     setSeenSearch(query.search)
-    if (search.trim() !== query.search) setSearch(query.search)
+    if (query.search === pushedSearch) setPushedSearch(null)
+    else if (search.trim() !== query.search) setSearch(query.search)
   }
   useEffect(() => {
     if (search.trim() === query.search) return
-    const timer = window.setTimeout(() => onChange({ search: search.trim() }), SEARCH_DEBOUNCE_MS)
+    const timer = window.setTimeout(() => {
+      setPushedSearch(search.trim())
+      onChange({ search: search.trim() })
+    }, SEARCH_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
   })
 
