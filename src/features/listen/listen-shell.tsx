@@ -16,6 +16,7 @@ import { ListenControlsProvider } from './player/player-controls'
 import { SidePanel } from './player/side-panel'
 import { concertsAvailable } from './concerts'
 import { LibrarySidebar } from './library-sidebar'
+import { ListenHomeWarmer } from './listen-home'
 import { ResizeHandle } from './resize-handle'
 import { useCategories, type CategoryId } from '@/features/library/categories'
 import { useLocalSettings } from '@/features/settings/local-settings'
@@ -234,6 +235,8 @@ function SignedInListen() {
       <TabBar tabs={tabs} pathname={pathname} />
 
       <SettingsEffects />
+      {/* The start page's rows stay loaded (and current) on every page, so going back to it is instant. */}
+      <ListenHomeWarmer />
     </div>
   )
 }

@@ -1,11 +1,11 @@
 import { IconMicrophone, IconMicrophone2, IconPlayerPauseFilled, IconPlayerPlayFilled } from '@tabler/icons-react'
-import { useQuery } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from '@/components/link'
 import { FadeImage } from '@/components/media/fade-image'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAuthedSession } from '@/features/auth/session'
-import { useItem, useNewestArtists } from '@/features/items/queries'
+import { itemOptions, useItem, useNewestArtists } from '@/features/items/queries'
 import { useCategories } from '@/features/library/categories'
 import { markAppReady } from '@/lib/boot'
 import { defineMessages, useMessages } from '@/lib/i18n'
@@ -129,9 +129,11 @@ function quickPicks(recent: string[], heavy: Record<string, { w: number; t: numb
   return picks.map((source) => ({ source, score: score(source) })).sort((a, b) => b.score - a.score).map((pick) => pick.source)
 }
 
-/** Listen's start page: a greeting with quick access to what was played last, then rows of music and audiobooks. */
-export function ListenHome() {
-  const t = useMessages(messages)
+/**
+ * What the start page shows, loaded by the page itself and kept loaded by ListenHomeWarmer while the app is open (so
+ * coming back to the page shows its rows at once instead of loading them again).
+ */
+function useListenHomeData() {
   const { categories } = useCategories('listen')
   const musicViews = categories.find((category) => category.id === 'music')?.views ?? []
   const bookViews = categories.find((category) => category.id === 'audiobooks')?.views ?? []
@@ -139,6 +141,73 @@ export function ListenHome() {
   const newest = useNewestAlbums(musicViews)
   const audiobooks = useNewestAlbums(bookViews)
   const official = useOfficialPlaylists()
+  const playlists = usePlaylists()
+  const stats = useListeningStats()
+  const followed = useFollowedArtists()
+  const topArtists = stats.data?.topArtists ?? []
+  const followedArtists = followed.data ?? []
+  // The artists row is about the user: who they listen to most (last 30 days), else whom they follow; only someone
+  // who has neither yet gets the artists newest to the library.
+  const artistsRow = topArtists.length >= 3 ? 'top' : followedArtists.length ? 'followed' : 'new'
+  const newestArtists = useNewestArtists(musicViews, !stats.isLoading && !followed.isLoading && artistsRow === 'new')
+  // The grid: what was played from most recently and what was played a lot lately, topped up with recent albums.
+  const sources = useRecentSources()
+  const { session } = useAuthedSession()
+  const lumioFetch = useLumioFetch()
+  const heavy = useQuery(tasteSourcesQuery(session.userId, lumioFetch))
+  const quick = quickPicks(sources, heavy.data ?? undefined, (recent.data ?? []).map((album) => `album:${album.Id}`))
+  return { musicViews, bookViews, recent, newest, audiobooks, official, playlists, stats, followed, topArtists, followedArtists, artistsRow, newestArtists, quick }
+}
+
+/** Waits this long after the start before loading the start page's rows in the background (the page opened goes first). */
+const WARM_AFTER_MS = 4000
+/** While the app is visible, the kept rows are refreshed (when outdated) this often, so the page is current when opened. */
+const WARM_REFRESH_MS = 5 * 60_000
+/** The queries of the start page refreshed in the background. */
+const HOME_QUERIES = new Set(['listen-recent-albums', 'listen-newest', 'home-mixes', 'playlists', 'listening-stats', 'followed-artists', 'taste-sources'])
+
+/**
+ * Keeps the start page's rows loaded wherever the user is in Listen: loaded once a moment after the start, then held
+ * (nothing is dropped from the cache while it is watched) and refreshed in the background. The official playlists
+ * follow the day part they are built for, so when the server's mixes turn over the new ones are fetched right then.
+ */
+export function ListenHomeWarmer() {
+  const [on, setOn] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setOn(true), WARM_AFTER_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
+  return on ? <HomeWarm /> : null
+}
+
+function HomeWarm() {
+  const { api, session } = useAuthedSession()
+  const queryClient = useQueryClient()
+  const { quick } = useListenHomeData()
+  // The grid's tiles load their albums, artists and playlists one by one: those are held too.
+  const ids = quick.map((source) => source.split(/:(.*)/s)).filter(([kind]) => kind === 'album' || kind === 'artist' || kind === 'playlist').map(([, id]) => id!)
+  useQueries({ queries: ids.map((id) => itemOptions(api, session.userId, id)) })
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return
+      void queryClient.refetchQueries({ type: 'active', stale: true, predicate: (query) => HOME_QUERIES.has(String(query.queryKey[0])) })
+    }
+    const timer = window.setInterval(refresh, WARM_REFRESH_MS)
+    // Back to the app after a while: brought up to date before the start page is opened.
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [queryClient])
+  return null
+}
+
+/** Listen's start page: a greeting with quick access to what was played last, then rows of music and audiobooks. */
+export function ListenHome() {
+  const t = useMessages(messages)
+  const { musicViews, bookViews, recent, newest, audiobooks, official, playlists, stats, followed, topArtists, followedArtists, artistsRow, newestArtists, quick } =
+    useListenHomeData()
   const forYou = official.playlists.filter((playlist) => FOR_YOU.has(playlist.kind))
   const mixes = official.playlists.filter((playlist) => playlist.kind === 'genre' || playlist.kind === 'decade')
   const moods = official.playlists.filter((playlist) => playlist.kind === 'mood')
@@ -148,26 +217,11 @@ export function ListenHome() {
     ...official.playlists.filter((playlist) => playlist.kind === 'new' || playlist.kind === 'chart'),
     ...official.playlists.filter((playlist) => playlist.kind === 'artist'),
   ]
-  const playlists = usePlaylists()
   const greeting = useGreeting(t)
-  const stats = useListeningStats()
-  const followed = useFollowedArtists()
-  const topArtists = stats.data?.topArtists ?? []
-  const followedArtists = followed.data ?? []
-  // The artists row is about the user: who they listen to most (last 30 days), else whom they follow; only someone
-  // who has neither yet gets the artists newest to the library.
-  const artistsRow = topArtists.length >= 3 ? 'top' : followedArtists.length ? 'followed' : 'new'
-  const newestArtists = useNewestArtists(musicViews, !stats.isLoading && !followed.isLoading && artistsRow === 'new')
   const rowArtists = artistsRow === 'top' ? topArtists : artistsRow === 'followed' ? followedArtists : newestArtists.data
   const rowTitle = artistsRow === 'top' ? t.topArtists : artistsRow === 'followed' ? t.followedArtists : t.newArtists
   // Radios around the artists listened to most lately (or followed).
   const radioArtists = (topArtists.length ? topArtists : followedArtists).slice(0, 8)
-  // The grid: what was played from most recently and what was played a lot lately, topped up with recent albums.
-  const sources = useRecentSources()
-  const { session } = useAuthedSession()
-  const lumioFetch = useLumioFetch()
-  const heavy = useQuery(tasteSourcesQuery(session.userId, lumioFetch))
-  const quick = quickPicks(sources, heavy.data ?? undefined, (recent.data ?? []).map((album) => `album:${album.Id}`))
 
   useEffect(() => {
     if (!recent.isLoading) markAppReady()
