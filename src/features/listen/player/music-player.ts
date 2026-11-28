@@ -1,4 +1,5 @@
 import type { Api } from '@jellyfin/sdk'
+import { dispatchMediaAction, setDefaultMediaMetadata, setDefaultMediaSession, type SessionAction, type SessionHandlers } from '@/lib/media-session'
 import { PlayMethod, type BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models'
 import { getSessionApi } from '@jellyfin/sdk/lib/utils/api/session-api'
 import { getLibraryApi } from '@jellyfin/sdk/lib/utils/api/library-api'
@@ -2570,26 +2571,23 @@ function updateMediaSession() {
   // Lumio's Android app: its WebView has no media session of its own; the plugin's keeps the music going in the
   // background and shows the notification.
   if (inCapacitor()) return void NativeMediaSession.setMetadata(metadata).catch(() => undefined)
-  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata(metadata)
+  setDefaultMediaMetadata(metadata)
 }
 
-const SESSION_HANDLERS: Array<[MediaSessionAction, (details: { seekTime?: number | null }) => void]> = [
-  ['play', () => music.toggle()],
-  ['pause', () => music.pause()],
-  ['nexttrack', () => music.next()],
-  ['previoustrack', () => music.previous()],
-  ['seekto', (details) => details.seekTime != null && music.seek(details.seekTime)],
-]
+const SESSION_HANDLERS: SessionHandlers = {
+  play: () => music.toggle(),
+  pause: () => music.pause(),
+  nexttrack: () => music.next(),
+  previoustrack: () => music.previous(),
+  seekto: (details) => details.seekTime != null && music.seek(details.seekTime),
+}
 
+// The browser's session goes through lib/media-session (the video player takes it over while it is open); the Android
+// app's notification sends its buttons to whoever holds it too.
+if (typeof navigator !== 'undefined') setDefaultMediaSession(SESSION_HANDLERS, { browser: !inCapacitor() })
 if (typeof navigator !== 'undefined' && inCapacitor()) {
-  for (const [action, handler] of SESSION_HANDLERS) void NativeMediaSession.setActionHandler({ action: action as 'play' }, handler).catch(() => undefined)
-} else if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
-  for (const [action, handler] of SESSION_HANDLERS) {
-    try {
-      navigator.mediaSession.setActionHandler(action, handler)
-    } catch {
-      // Not supported by this browser.
-    }
+  for (const action of Object.keys(SESSION_HANDLERS) as SessionAction[]) {
+    void NativeMediaSession.setActionHandler({ action: action as 'play' }, (details) => dispatchMediaAction(action, details)).catch(() => undefined)
   }
 }
 

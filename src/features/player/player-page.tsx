@@ -10,6 +10,7 @@ import { PortalContainerContext } from '@/components/portal-container'
 import { emitPluginEvent, PluginSlot } from '@/features/admin/plugins'
 import { Button } from '@/components/ui/button'
 import { useAuthedSession } from '@/features/auth/session'
+import { claimMediaSession } from '@/lib/media-session'
 import { playMessages } from '@/features/items/messages'
 import { episodeCode } from '@/features/items/play-target'
 import { useItem, useNextItem } from '@/features/items/queries'
@@ -970,6 +971,46 @@ function Player({ id, shell }: { id: string; shell: React.RefObject<HTMLDivEleme
       isPaused: () => el.paused,
     })
   }, [registerPlayer, seekLocal, progressiveTranscode, goBack, playNext, setVolume, toggleMute])
+
+  // The media session (media keys, Windows' media overlay, KDE Connect pausing for a call and resuming after it) steers
+  // this player while it is open, not the paused music behind it; closing it hands the session back to the music.
+  const sessionActions = useRef({ togglePlay, seek, seekBy, playNext, hasNext: !!next?.Id, skipBack: settings.skipBackSeconds, skipForward: settings.skipForwardSeconds })
+  useEffect(() => {
+    sessionActions.current = { togglePlay, seek, seekBy, playNext, hasNext: !!next?.Id, skipBack: settings.skipBackSeconds, skipForward: settings.skipForwardSeconds }
+  })
+  const mediaSession = useRef<ReturnType<typeof claimMediaSession> | null>(null)
+  const hasNext = !!next?.Id
+  useEffect(() => {
+    const actions = () => sessionActions.current
+    const claim = claimMediaSession({
+      play: () => void (video.current?.paused && actions().togglePlay()),
+      pause: () => void (video.current && !video.current.paused && actions().togglePlay()),
+      seekto: (details) => void (details.seekTime != null && actions().seek(details.seekTime)),
+      seekbackward: (details) => actions().seekBy(-(details.seekOffset ?? actions().skipBack)),
+      seekforward: (details) => actions().seekBy(details.seekOffset ?? actions().skipForward),
+      ...(hasNext ? { nexttrack: () => actions().playNext() } : {}),
+    })
+    mediaSession.current = claim
+    return () => {
+      mediaSession.current = null
+      claim.release()
+    }
+  }, [hasNext])
+  useEffect(() => {
+    const current = item.data
+    if (!current) return
+    const cover = portraitImageUrl(api, current, { fillHeight: 512 })
+    const episode =
+      current.Type === 'Episode' && current.IndexNumber != null
+        ? `S${current.ParentIndexNumber ?? 1} E${current.IndexNumber}`
+        : undefined
+    mediaSession.current?.setMetadata({
+      title: current.Name ?? '',
+      artist: [current.SeriesName ?? (current.Artists ?? []).join(', '), episode].filter(Boolean).join(' · '),
+      album: current.SeasonName ?? current.Album ?? '',
+      artwork: cover ? [{ src: cover, sizes: '512x512' }] : [],
+    })
+  }, [api, item.data, hasNext])
 
   const openItem = useCallback(
     (target: string) => void navigate(`/play/${target}`, { replace: true, state: { continuing: true } satisfies ContinuingState }),
