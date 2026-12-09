@@ -270,6 +270,12 @@ function Player({ id, shell }: { id: string; shell: React.RefObject<HTMLDivEleme
   const pauseForSleep = useRef(() => undefined as void)
   useEffect(() => {
     pauseForSleep.current = () => {
+      // The episode has ended and the next one is counting down: nothing left to pause, so the offer goes instead
+      // (otherwise the next episode would start a moment later and play on). Over the credits, pausing holds it.
+      if (upNext === 'ended') {
+        setUpNext(null)
+        setUpNextDismissed(true)
+      }
       const el = video.current
       if (!el || el.paused) return
       if (syncActive) remote.syncRequests.pause()
@@ -958,7 +964,9 @@ function Player({ id, shell }: { id: string; shell: React.RefObject<HTMLDivEleme
   // The credits have begun (an outro that runs to the end): offer the next episode, unless the sleep timer stops after
   // this one. Seeking back out of them takes the offer away again and forgets that it was turned away.
   // (Adjusted while rendering, as with the intro above: it follows the clock, nothing outside React.)
-  const inCredits = !isAudio && !!outro && runsToEnd(outro) && state.currentTime >= outro.start
+  // Only with an episode to go on to (not for a film or a series' last episode) and not in a SyncPlay group, where the
+  // server advances the queue for everyone (see handleEnded).
+  const inCredits = !isAudio && !syncActive && !!next?.Id && !!outro && runsToEnd(outro) && state.currentTime >= outro.start
   const backFromEnd = state.duration > 0 && state.currentTime < state.duration - UP_NEXT_CLEAR_SECONDS
   if (inCredits) {
     if (!upNext && !upNextDismissed && !sleepTimer.endOfVideo) setUpNext('credits')
