@@ -246,6 +246,9 @@ function Player({ id, shell }: { id: string; shell: React.RefObject<HTMLDivEleme
   // ("watch credits"), it stays away until the credits start again or the episode ends.
   const [upNext, setUpNext] = useState<'credits' | 'ended' | null>(null)
   const [upNextDismissed, setUpNextDismissed] = useState(false)
+  // Where the episode ended (seconds). A progressive transcode can end well before the runtime Jellyfin gives, so
+  // seeking back is measured from here, not from the runtime.
+  const [endedAt, setEndedAt] = useState<number | null>(null)
   const sleepTimer = useVideoSleepTimer()
   // Playback speed: starts at the default from the settings; a SyncPlay group always plays at normal speed.
   const [rate, setRate] = useState(settings.playbackRate)
@@ -310,6 +313,8 @@ function Player({ id, shell }: { id: string; shell: React.RefObject<HTMLDivEleme
     if (!isAudio && sleepsAfterVideo()) {
       setUpNext(null)
       setUpNextDismissed(true)
+      // Reached from credits skipped automatically, the video is still playing: stop it here.
+      pauseForSleep.current()
       return
     }
     // In a group the server advances the queue for everyone; each member doing it would race.
@@ -317,6 +322,7 @@ function Player({ id, shell }: { id: string; shell: React.RefObject<HTMLDivEleme
     // A video with a next episode offers it with a countdown (or, without autoplay, as a button to press).
     if (!isAudio && next?.Id && !immediate) {
       setUpNextDismissed(false)
+      setEndedAt(state.currentTime)
       setUpNext('ended')
       return
     }
@@ -964,16 +970,17 @@ function Player({ id, shell }: { id: string; shell: React.RefObject<HTMLDivEleme
   // The credits have begun (an outro that runs to the end): offer the next episode, unless the sleep timer stops after
   // this one. Seeking back out of them takes the offer away again and forgets that it was turned away.
   // (Adjusted while rendering, as with the intro above: it follows the clock, nothing outside React.)
-  // Only with an episode to go on to (not for a film or a series' last episode) and not in a SyncPlay group, where the
-  // server advances the queue for everyone (see handleEnded).
-  const inCredits = !isAudio && !syncActive && !!next?.Id && !!outro && runsToEnd(outro) && state.currentTime >= outro.start
+  const inCredits = !isAudio && !!outro && runsToEnd(outro) && state.currentTime >= outro.start
   const backFromEnd = state.duration > 0 && state.currentTime < state.duration - UP_NEXT_CLEAR_SECONDS
+  const backFromEnded = endedAt !== null && state.currentTime < endedAt - UP_NEXT_CLEAR_SECONDS
   if (inCredits) {
     if (!upNext && !upNextDismissed && !sleepTimer.endOfVideo) setUpNext('credits')
     // Back into the credits after the end: the countdown holds again while they are paused.
-    if (upNext === 'ended' && backFromEnd) setUpNext('credits')
+    if (upNext === 'ended' && backFromEnded) setUpNext('credits')
+    // The sleep timer set to the end of this video after the offer appeared: it stops here, so the offer goes.
+    if (upNext === 'credits' && sleepTimer.endOfVideo) setUpNext(null)
   } else {
-    if (upNext === 'credits' || (upNext === 'ended' && backFromEnd)) setUpNext(null)
+    if (upNext === 'credits' || (upNext === 'ended' && backFromEnded)) setUpNext(null)
     if (upNextDismissed && backFromEnd) setUpNextDismissed(false)
   }
   const dismissUpNext = () => {
@@ -1213,7 +1220,7 @@ function Player({ id, shell }: { id: string; shell: React.RefObject<HTMLDivEleme
       {!isAudio && <PauseSpotlight item={item.data} visible={spotlightVisible && !appPip} />}
 
       {/* Over the credits, "next episode" takes the place of "skip credits". */}
-      {upNext && next?.Id && (
+      {upNext && next?.Id && !syncActive && (
         <UpNext
           // In the app's picture in picture only the picture shows, but the countdown still runs and goes on.
           hidden={appPip}
